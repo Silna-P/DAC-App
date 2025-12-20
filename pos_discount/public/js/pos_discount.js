@@ -38,7 +38,7 @@ function wait_for_pos(callback, max_tries = 60) {
 }
 
 /* ---------------------------------------------------------
-   INJECT DISCOUNT CALCULATOR UI
+   INJECT DISCOUNT CALCULATOR UI (NO PERCENTAGE DISPLAY)
 --------------------------------------------------------- */
 function inject_discount_ui(pos) {
     console.log("=== Injecting Discount Calculator UI ===");
@@ -99,7 +99,7 @@ function inject_discount_ui(pos) {
                 </label>
             </div>
 
-            <!-- Total Amount (Read-only, auto-filled) -->
+            <!-- Total Amount (Read-only, auto-filled from items total) -->
             <div style="margin-bottom:12px;">
                 <label style="font-size:13px;font-weight:600;color:#374151;display:block;margin-bottom:4px;">
                     Total Amount (د.إ)
@@ -108,7 +108,7 @@ function inject_discount_ui(pos) {
                        id="calc_total_amount"
                        class="form-control"
                        readonly
-                       style="background:#e5e7eb;cursor:not-allowed;" />
+                       style="background:#e5e7eb;cursor:not-allowed;font-weight:600;font-size:14px;" />
             </div>
 
             <!-- Discount Amount Input -->
@@ -127,40 +127,9 @@ function inject_discount_ui(pos) {
             <!-- Calculate Button -->
             <button id="calculate_percentage_btn"
                     class="btn btn-primary btn-sm"
-                    style="width:100%;margin-bottom:12px;">
+                    style="width:100%;">
                 Calculate & Apply Discount %
             </button>
-
-            <!-- Result Display -->
-            <div id="calc_result"
-                 style="display:none;padding:12px;background:linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
-                        border:2px solid #6ee7b7;border-radius:8px;margin-bottom:12px;">
-                <p style="text-align:center;font-size:12px;color:#6b7280;margin:0 0 6px 0;">
-                    Discount Percentage:
-                </p>
-                <p id="calc_percentage_value"
-                   style="text-align:center;font-size:32px;font-weight:bold;color:#059669;margin:0 0 12px 0;">
-                    0%
-                </p>
-                <div style="border-top:1px solid #6ee7b7;padding-top:8px;">
-                    <div style="display:flex;justify-content:space-between;font-size:12px;color:#6b7280;margin-bottom:4px;">
-                        <span>Total:</span>
-                        <span id="calc_display_total" style="font-weight:600;">د.إ 0.00</span>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;font-size:12px;color:#6b7280;margin-bottom:4px;">
-                        <span>Discount:</span>
-                        <span id="calc_display_discount" style="font-weight:600;">د.إ 0.00</span>
-                    </div>
-                    <div style="display:flex;justify-content:space-between;font-size:12px;color:#059669;font-weight:bold;
-                                border-top:1px solid #6ee7b7;padding-top:4px;margin-top:4px;">
-                        <span>Final:</span>
-                        <span id="calc_display_final">د.إ 0.00</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Formula Display -->
-            
         </div>
     `;
 
@@ -194,61 +163,163 @@ function bind_calculator_events(pos) {
 }
 
 /* ---------------------------------------------------------
-   UPDATE TOTAL AMOUNT FROM POS
+   UPDATE TOTAL AMOUNT FROM POS CART (ITEMS TOTAL ONLY)
 --------------------------------------------------------- */
 function update_total_amount(pos) {
     const frm = pos.frm;
     if (!frm || !frm.doc) return;
 
-    const total = frm.doc.grand_total || frm.doc.net_total || 0;
+    // Calculate total from items only (before any discounts or taxes)
+    let itemsTotal = 0;
+    
+    if (frm.doc.items && frm.doc.items.length > 0) {
+        frm.doc.items.forEach(item => {
+            // Sum up the amount of each item (qty * rate)
+            const itemAmount = (item.amount || 0);
+            itemsTotal += itemAmount;
+        });
+    }
+    
     const totalField = document.getElementById("calc_total_amount");
     
     if (totalField) {
-        totalField.value = total.toFixed(2);
-        console.log("✓ Total amount updated:", total.toFixed(2));
+        totalField.value = itemsTotal.toFixed(2);
+        console.log("✓ Total amount updated from items:", itemsTotal.toFixed(2), `(${frm.doc.items ? frm.doc.items.length : 0} items)`);
     }
 }
 
 /* ---------------------------------------------------------
-   WATCH FOR CART CHANGES
+   WATCH FOR CART CHANGES (REAL-TIME UPDATES)
 --------------------------------------------------------- */
 function watch_cart_changes(pos) {
     const frm = pos.frm;
     if (!frm) return;
 
-    // Set up a periodic check for cart total changes
-    let lastTotal = 0;
+    // Store last known values to detect changes
+    let lastItemsTotal = 0;
+    let lastItemCount = 0;
+    let lastItemsSnapshot = '';
     
-    setInterval(() => {
-        if (frm.doc) {
-            const currentTotal = frm.doc.grand_total || frm.doc.net_total || 0;
+    // Periodic check for cart changes (every 200ms for better responsiveness)
+    const checkInterval = setInterval(() => {
+        if (frm.doc && frm.doc.items) {
+            // Calculate current items total
+            let currentItemsTotal = 0;
+            let itemsSnapshot = '';
             
-            if (currentTotal !== lastTotal) {
-                lastTotal = currentTotal;
+            frm.doc.items.forEach(item => {
+                currentItemsTotal += (item.amount || 0);
+                // Create snapshot including item details for better change detection
+                itemsSnapshot += `${item.item_code}:${item.qty}:${item.rate}:${item.amount},`;
+            });
+            
+            const currentItemCount = frm.doc.items.length;
+            
+            // Update if items total changed OR item count changed OR items snapshot changed
+            if (currentItemsTotal !== lastItemsTotal || 
+                currentItemCount !== lastItemCount || 
+                itemsSnapshot !== lastItemsSnapshot) {
+                
+                lastItemsTotal = currentItemsTotal;
+                lastItemCount = currentItemCount;
+                lastItemsSnapshot = itemsSnapshot;
+                
                 update_total_amount(pos);
-                console.log("✓ Cart changed, total updated to:", currentTotal.toFixed(2));
+                console.log("✓ Cart changed - Items:", currentItemCount, "Items Total:", currentItemsTotal.toFixed(2));
             }
         }
-    }, 500); // Check every 500ms
+    }, 200);
 
-    // Also hook into frappe's form events if available
+    // Also hook into Frappe's field refresh events
     if (frm.doc) {
-        // Listen for item additions/removals
         const originalRefresh = frm.refresh_field;
         frm.refresh_field = function(fieldname) {
             const result = originalRefresh.apply(this, arguments);
-            if (fieldname === 'items' || fieldname === 'grand_total' || fieldname === 'net_total') {
-                setTimeout(() => update_total_amount(pos), 100);
+            
+            // Update on any cart-related field change
+            if (fieldname === 'items' || 
+                fieldname === 'grand_total' || 
+                fieldname === 'net_total' ||
+                fieldname === 'total' ||
+                fieldname === 'discount_amount') {
+                setTimeout(() => update_total_amount(pos), 50);
             }
+            
             return result;
         };
+        
+        // Watch for quantity field changes in items table
+        if (frm.fields_dict.items && frm.fields_dict.items.grid) {
+            const grid = frm.fields_dict.items.grid;
+            
+            // Hook into grid refresh to catch quantity changes
+            const originalGridRefresh = grid.refresh;
+            if (originalGridRefresh) {
+                grid.refresh = function() {
+                    const result = originalGridRefresh.apply(this, arguments);
+                    setTimeout(() => update_total_amount(pos), 50);
+                    return result;
+                };
+            }
+        }
     }
 
-    console.log("✓ Cart change watcher initialized");
+    // Listen to item table changes
+    if (frm.fields_dict.items && frm.fields_dict.items.grid) {
+        const grid = frm.fields_dict.items.grid;
+        
+        // Override grid's add_new_row to detect additions
+        const originalAddRow = grid.add_new_row;
+        grid.add_new_row = function() {
+            const result = originalAddRow.apply(this, arguments);
+            setTimeout(() => update_total_amount(pos), 100);
+            return result;
+        };
+
+        // Override grid_rows operations to detect any item changes
+        const originalMakeRow = grid.make_row;
+        if (originalMakeRow) {
+            grid.make_row = function(doc) {
+                const row = originalMakeRow.apply(this, arguments);
+                
+                // Watch for changes in this specific row
+                if (row && row.doc) {
+                    // Override the row's refresh to catch quantity changes
+                    const originalRowRefresh = row.refresh;
+                    if (originalRowRefresh) {
+                        row.refresh = function() {
+                            const result = originalRowRefresh.apply(this, arguments);
+                            setTimeout(() => update_total_amount(pos), 50);
+                            return result;
+                        };
+                    }
+                }
+                
+                return row;
+            };
+        }
+
+        // Override remove_row to detect deletions
+        const originalRemoveRow = grid.grid_rows_by_docname;
+        if (originalRemoveRow) {
+            Object.values(originalRemoveRow).forEach(row => {
+                if (row.remove) {
+                    const originalRemove = row.remove;
+                    row.remove = function() {
+                        const result = originalRemove.apply(this, arguments);
+                        setTimeout(() => update_total_amount(pos), 100);
+                        return result;
+                    };
+                }
+            });
+        }
+    }
+
+    console.log("✓ Real-time cart change watcher initialized");
 }
 
 /* ---------------------------------------------------------
-   CALCULATE AND APPLY DISCOUNT TO POS
+   CALCULATE AND APPLY DISCOUNT TO POS (NO UI DISPLAY)
 --------------------------------------------------------- */
 function calculate_and_apply_discount(pos) {
     const totalAmount = parseFloat(document.getElementById("calc_total_amount").value);
@@ -270,34 +341,25 @@ function calculate_and_apply_discount(pos) {
         return;
     }
 
-    // Calculate percentage
+    // Calculate percentage based on items total
     const percentage = (discountAmount / totalAmount) * 100;
     const finalAmount = totalAmount - discountAmount;
 
-    // Display results
-    document.getElementById("calc_percentage_value").textContent = percentage.toFixed(2) + '%';
-    document.getElementById("calc_display_total").textContent = 'د.إ ' + totalAmount.toFixed(2);
-    document.getElementById("calc_display_discount").textContent = 'د.إ ' + discountAmount.toFixed(2);
-    document.getElementById("calc_display_final").textContent = 'د.إ ' + finalAmount.toFixed(2);
-
-    // Show result box
-    document.getElementById("calc_result").style.display = 'block';
-
     console.log('Calculation:', {
-        total: totalAmount,
+        itemsTotal: totalAmount,
         discount: discountAmount,
         percentage: percentage.toFixed(2),
-        final: finalAmount
+        finalAmount: finalAmount.toFixed(2)
     });
 
-    // Apply the discount percentage to POS
-    apply_discount_to_pos(pos, percentage);
+    // Apply the discount percentage to POS (no UI display)
+    apply_discount_to_pos(pos, percentage, discountAmount);
 }
 
 /* ---------------------------------------------------------
    APPLY DISCOUNT PERCENTAGE TO POS FORM
 --------------------------------------------------------- */
-function apply_discount_to_pos(pos, percentage) {
+function apply_discount_to_pos(pos, percentage, discountAmount) {
     const frm = pos.frm;
     if (!frm || !frm.doc) {
         console.error("❌ POS form not available");
@@ -306,7 +368,7 @@ function apply_discount_to_pos(pos, percentage) {
     }
 
     try {
-        console.log(`Applying ${percentage.toFixed(2)}% discount to POS`);
+        console.log(`Applying ${percentage.toFixed(2)}% discount (${discountAmount.toFixed(2)} د.إ) to POS`);
 
         // Set the additional discount percentage field
         frm.set_value("additional_discount_percentage", percentage);
@@ -314,17 +376,20 @@ function apply_discount_to_pos(pos, percentage) {
         // Trigger field refresh to recalculate totals
         frm.refresh_field("additional_discount_percentage");
         
-        // Also refresh the grand total to see the change
+        // Refresh all related fields to see the changes
         setTimeout(() => {
             frm.refresh_field("grand_total");
             frm.refresh_field("discount_amount");
+            frm.refresh_field("net_total");
+            frm.refresh_field("total");
             
-            // Update our calculator's total display
-            update_total_amount(pos);
+            // Update our calculator's total display after discount is applied
+            setTimeout(() => update_total_amount(pos), 100);
         }, 100);
 
+        // Show success message with discount amount
         frappe.show_alert({
-            message: `✓ Discount ${percentage.toFixed(2)}% applied successfully!`,
+            message: `✓ Discount ${discountAmount.toFixed(2)} د.إ (${percentage.toFixed(2)}%) applied successfully!`,
             indicator: 'green'
         });
 
@@ -340,18 +405,41 @@ function apply_discount_to_pos(pos, percentage) {
 }
 
 /* ---------------------------------------------------------
-   STATUS MESSAGE
+   CLEAR DISCOUNT INPUT ON NEW ORDER
 --------------------------------------------------------- */
-function show_status(message, type) {
-    const el = document.getElementById("discount_status");
-    if (!el) return;
+function clear_discount_input() {
+    const discountField = document.getElementById("calc_discount_amount");
+    if (discountField) {
+        discountField.value = "";
+        console.log("✓ Discount input cleared for new order");
+    }
+}
 
-    el.textContent = message;
-    el.style.display = "block";
-    el.style.background = type === "success" ? "#d4edda" : "#f8d7da";
-    el.style.color = type === "success" ? "#155724" : "#721c24";
+/* ---------------------------------------------------------
+   WATCH FOR NEW ORDER CREATION
+--------------------------------------------------------- */
+function watch_new_order(pos) {
+    const frm = pos.frm;
+    if (!frm) return;
 
-    setTimeout(() => (el.style.display = "none"), 3000);
+    // Store the last invoice name to detect new orders
+    let lastInvoiceName = frm.doc.name;
+
+    // Check periodically for new order
+    setInterval(() => {
+        if (frm.doc && frm.doc.name !== lastInvoiceName) {
+            console.log("✓ New order detected:", frm.doc.name);
+            lastInvoiceName = frm.doc.name;
+            
+            // Clear the discount input field
+            clear_discount_input();
+            
+            // Update total amount for new order
+            update_total_amount(pos);
+        }
+    }, 500);
+
+    console.log("✓ New order watcher initialized");
 }
 
 /* ---------------------------------------------------------
@@ -360,7 +448,10 @@ function show_status(message, type) {
 function init_pos_discount() {
     if (window.location.pathname.includes("point-of-sale")) {
         console.log("POS detected – initializing discount calculator");
-        wait_for_pos(inject_discount_ui);
+        wait_for_pos((pos) => {
+            inject_discount_ui(pos);
+            watch_new_order(pos);
+        });
     }
 }
 
